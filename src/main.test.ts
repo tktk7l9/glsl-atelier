@@ -75,6 +75,16 @@ const BASE_TITLE = "GLSL Atelier — 手を動かして学ぶ WebGL / Three.js";
 const FIRST = LESSONS[0];
 const SECOND = LESSONS[1];
 
+/**
+ * Accessible name of a catalogue row. With the app stylesheet applied, jsdom 31
+ * blockifies the absolutely positioned `.sr-only` status, so the name gains a
+ * space before it, as it does in browsers.
+ */
+function rowName(title: string, status: string): RegExp {
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${literal(title)}\\s?${literal(status)}$`);
+}
+
 const main = (): HTMLElement => document.querySelector("main") as HTMLElement;
 const crumb = (): HTMLElement => document.querySelector(".crumb") as HTMLElement;
 // The stylesheet (display: none outside phone widths) keeps it out of the
@@ -129,7 +139,7 @@ describe("shell", () => {
   });
 
   it("reads saved progress into the catalogue", () => {
-    expect(getByRole(main(), "button", { name: `${FIRST.title}（クリア済み）` })).toBeTruthy();
+    expect(getByRole(main(), "button", { name: rowName(FIRST.title, "（クリア済み）") })).toBeTruthy();
     expect(getByRole(main(), "button", { name: `続きから「${SECOND.title}」` })).toBeTruthy();
   });
 
@@ -148,7 +158,7 @@ describe("shell", () => {
 describe("routing", () => {
   it("opens a lesson from its catalogue row via the URL hash", async () => {
     Object.defineProperty(window, "scrollY", { value: 320, configurable: true });
-    await userEvent.click(getByRole(main(), "button", { name: `${SECOND.title}（未クリア）` }));
+    await userEvent.click(getByRole(main(), "button", { name: rowName(SECOND.title, "（未クリア）") }));
     expect(location.hash).toBe(`#${SECOND.id}`);
     await waitFor(() => expect(controller.open).toHaveBeenCalledWith(opened(SECOND.id)));
     expect(appsCreated).toBe(1);
@@ -169,7 +179,7 @@ describe("routing", () => {
     expect(document.title).toBe(BASE_TITLE);
     expect(crumb().textContent).toBe("");
     expect(scrollTo).toHaveBeenCalledWith(0, 320);
-    const row = getByRole(main(), "button", { name: `${SECOND.title}（未クリア）` });
+    const row = getByRole(main(), "button", { name: rowName(SECOND.title, "（未クリア）") });
     expect(document.activeElement).toBe(row);
     expect(topbarBack().classList.contains("is-show")).toBe(false);
   });

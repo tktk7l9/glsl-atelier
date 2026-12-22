@@ -40,6 +40,8 @@ export interface SceneRunner {
   /** Fit the canvas to `width`×`height` CSS pixels at `pixelRatio` (capped at
    *  2) and redraw the last run, which the resize would otherwise leave blank. */
   resize(width: number, height: number, pixelRatio: number): void;
+  /** Draw the last run again, for a canvas the browser has emptied. */
+  redraw(): void;
 }
 
 /** The read-back grid sent to the validators (GRID×GRID samples). */
@@ -138,8 +140,9 @@ export function createSceneRunner(renderer: SceneRenderer): SceneRunner {
   }
 
   /** Draw the last run again at the canvas's current size (no read-back). */
-  function redraw(code: string): void {
-    const { scene, camera } = build(code);
+  function redraw(): void {
+    if (lastCode === null) return;
+    const { scene, camera } = build(lastCode);
     try {
       renderer.render(scene, camera);
     } catch {
@@ -156,8 +159,8 @@ export function createSceneRunner(renderer: SceneRenderer): SceneRunner {
     fitted = { width, height, ratio };
     renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
-    if (lastCode !== null) redraw(lastCode);
+    redraw();
   }
 
-  return { run, resize };
+  return { run, resize, redraw };
 }

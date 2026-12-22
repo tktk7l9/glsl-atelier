@@ -220,9 +220,13 @@ export function createApp(callbacks: AppCallbacks): AppController {
       const { preview } = ensureShader();
       setError(preview.setSource(code));
     } else {
+      const lesson = current;
       void ensureScene()
         .run(code)
-        .then((snap) => setError(snap.error ?? ""));
+        .then((snap) => {
+          // Another lesson may be open by now; this error is not about its code.
+          if (current === lesson) setError(snap.error ?? "");
+        });
     }
   }, 200);
 
@@ -239,13 +243,14 @@ export function createApp(callbacks: AppCallbacks): AppController {
       setChecking(true);
       try {
         const snap = await ensureScene().run(code);
+        // The lesson changed while the sandbox was busy; its result is stale,
+        // and the button already belongs to the new lesson (see open()).
+        if (current !== lesson) return;
         setError(snap.error ?? "");
         failures = evaluate(lesson.challenge.validators, snap).failures;
       } finally {
-        setChecking(false);
+        if (current === lesson) setChecking(false);
       }
-      // The lesson changed while the sandbox was busy; its result is stale.
-      if (current !== lesson) return;
     }
     const passed = failures.length === 0;
     showBanner(passed, failures);
@@ -301,11 +306,11 @@ export function createApp(callbacks: AppCallbacks): AppController {
     notice.classList.add("is-show");
   }
 
-  const saveLater = debounce(persistDraft, 400);
   editor.onInput(() => {
     hideNotice();
     liveUpdate();
-    saveLater();
+    // Right away, not after a pause: a reload in between would drop the last keystrokes.
+    persistDraft();
   });
   undoBtn.addEventListener("click", () => {
     if (undoCode === null) return;
@@ -334,8 +339,6 @@ export function createApp(callbacks: AppCallbacks): AppController {
 
   async function open(lesson: Lesson): Promise<void> {
     const lessonId = lesson.id;
-    // Flush a pending debounced save before the editor is reused.
-    persistDraft();
     current = lesson;
     domain = domainOf(lessonId) ?? "glsl";
     hintsShown = 0;

@@ -13,6 +13,10 @@
 import type { SceneSnapshot } from "../engine/validate/snapshot.js";
 
 const TIMEOUT_MS = 5000;
+/** How long a run waits for the sandbox page itself. It is not cached for offline use,
+ *  and it never reports in on a device that cannot draw 3D; without a limit the check
+ *  button would say "チェック中…" for good. */
+const READY_TIMEOUT_MS = 30_000;
 
 export interface SceneSandbox {
   run(code: string): Promise<SceneSnapshot>;
@@ -32,16 +36,42 @@ export function createSceneSandbox(iframe: HTMLIFrameElement): SceneSandbox {
   const pending = new Map<number, Pending>();
   /** The iframe window whose sandbox last said "ready". */
   let readyWindow: MessageEventSource | null = null;
-  let readyResolvers: Array<() => void> = [];
+  let readyResolvers: Array<(ready: boolean) => void> = [];
+  /** The sandbox did not load in time: load it again for the next run, unless it
+   *  still arrives before that (a slow connection must not start over for nothing). */
+  let overdue = false;
+  const readyTimers = new Set<ReturnType<typeof setTimeout>>();
 
-  function whenReady(): Promise<void> {
-    if (readyWindow !== null && readyWindow === iframe.contentWindow) return Promise.resolve();
-    return new Promise((r) => readyResolvers.push(r));
+  /** Resolves true once the sandbox is ready, or false when it does not load in time. */
+  function whenReady(): Promise<boolean> {
+    if (readyWindow !== null && readyWindow === iframe.contentWindow) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const settle = (ready: boolean): void => {
+        clearTimeout(timer);
+        readyTimers.delete(timer);
+        resolve(ready);
+      };
+      const timer = setTimeout(() => {
+        readyResolvers = readyResolvers.filter((r) => r !== settle);
+        settle(false);
+      }, READY_TIMEOUT_MS);
+      readyTimers.add(timer);
+      readyResolvers.push(settle);
+    });
   }
+
+  const failed = (code: string, error: string): SceneSnapshot => ({
+    kind: "scene",
+    error,
+    source: code,
+    objects: [],
+    camera: null,
+  });
 
   function reload(): void {
     // A reload keeps the same window in a browser, so forget its readiness.
     readyWindow = null;
+    overdue = false;
     // Re-pointing src reloads the iframe, which re-posts "ready".
     iframe.src = "/sandbox.html";
   }
@@ -52,13 +82,7 @@ export function createSceneSandbox(iframe: HTMLIFrameElement): SceneSandbox {
     p.timer = setTimeout(() => {
       pending.delete(id);
       reload();
-      p.resolve({
-        kind: "scene",
-        error: "実行がタイムアウトしました（無限ループの可能性）",
-        source: p.code,
-        objects: [],
-        camera: null,
-      });
+      p.resolve(failed(p.code, "実行がタイムアウトしました（無限ループの可能性）"));
     }, TIMEOUT_MS);
     p.target = iframe.contentWindow;
     iframe.contentWindow?.postMessage({ type: "run", id, code: p.code }, "*");
@@ -69,13 +93,15 @@ export function createSceneSandbox(iframe: HTMLIFrameElement): SceneSandbox {
     const data = e.data as { type?: string; id?: number; snapshot?: SceneSnapshot };
     if (data.type === "ready") {
       readyWindow = e.source;
+      overdue = false;
       // A run posted to a window that has since been replaced will never be
       // answered; hand it to the new one.
       pending.forEach((p, id) => {
         if (p.target !== e.source) send(id, p);
       });
-      readyResolvers.forEach((r) => r());
+      const waiting = readyResolvers;
       readyResolvers = [];
+      waiting.forEach((settle) => settle(true));
       return;
     }
     if (data.type === "result" && typeof data.id === "number" && data.snapshot) {
@@ -91,7 +117,11 @@ export function createSceneSandbox(iframe: HTMLIFrameElement): SceneSandbox {
   window.addEventListener("message", onMessage);
 
   async function exec(code: string): Promise<SceneSnapshot> {
-    await whenReady();
+    if (overdue) reload();
+    if (!(await whenReady())) {
+      overdue = true;
+      return failed(code, "3D の実行環境を読み込めませんでした。通信を確認して、もう一度チェックしてください。");
+    }
     const id = nextId++;
     return new Promise<SceneSnapshot>((resolve) => {
       const p: Pending = { resolve, code, target: null };
@@ -115,6 +145,8 @@ export function createSceneSandbox(iframe: HTMLIFrameElement): SceneSandbox {
       window.removeEventListener("message", onMessage);
       pending.forEach((p) => clearTimeout(p.timer));
       pending.clear();
+      readyTimers.forEach((timer) => clearTimeout(timer));
+      readyTimers.clear();
     },
   };
 }

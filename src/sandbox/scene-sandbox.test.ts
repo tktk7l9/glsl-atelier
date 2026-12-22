@@ -205,6 +205,47 @@ describe("createSceneSandbox", () => {
     await expect(next).resolves.toEqual(snapshot("ok"));
   });
 
+  it("gives up on a sandbox that never loads, and loads it again for the next run", async () => {
+    vi.useFakeTimers();
+    const result = sandbox.run("a");
+    await vi.advanceTimersByTimeAsync(30_000);
+    const snap = await result;
+    expect(snap.error).toContain("3D の実行環境を読み込めませんでした");
+    expect(posted).toHaveLength(0);
+    expect(iframe.getAttribute("src")).toBeNull();
+
+    const next = sandbox.run("b");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(iframe.getAttribute("src")).toBe("/sandbox.html");
+    spyOnPost(); // the new src gave the iframe a new window
+    fromRunner({ type: "ready" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posted.map((p) => p.code)).toEqual(["b"]);
+    fromRunner({ type: "result", id: posted[0].id, snapshot: snapshot("b") });
+    await expect(next).resolves.toEqual(snapshot("b"));
+  });
+
+  it("keeps a sandbox that turns up late instead of loading it from the start", async () => {
+    vi.useFakeTimers();
+    const result = sandbox.run("a");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await result;
+    fromRunner({ type: "ready" });
+    void sandbox.run("b");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(iframe.getAttribute("src")).toBeNull();
+    expect(posted.map((p) => p.code)).toEqual(["b"]);
+  });
+
+  it("cancels the wait for the sandbox on dispose", async () => {
+    vi.useFakeTimers();
+    void sandbox.run("a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    sandbox.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops listening and cancels pending timers on dispose", async () => {
     vi.useFakeTimers();
     fromRunner({ type: "ready" });

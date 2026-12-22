@@ -461,12 +461,11 @@ describe("solution, reset and undo", () => {
 });
 
 describe("drafts", () => {
-  it("saves what the learner typed after a pause and restores it on return", async () => {
+  it("saves what the learner typed right away and restores it on return", async () => {
     await app.open(SOLID);
     await user.click($editor());
     await user.keyboard("{Control>}a{/Control}{Backspace}mine");
-    expect(drafts()[SOLID.id]).toBeUndefined();
-    await settle();
+    // No pause needed: reloading right after typing keeps the last keystroke.
     expect(drafts()[SOLID.id]).toBe("mine");
     await app.open(lesson("glsl-rgb-mix"));
     expect($editor().value).toBe(lesson("glsl-rgb-mix").challenge.starterCode);
@@ -474,20 +473,12 @@ describe("drafts", () => {
     expect($editor().value).toBe("mine");
   });
 
-  it("flushes a pending draft when another lesson opens before the pause", async () => {
-    await app.open(SOLID);
-    await user.click($editor());
-    await user.keyboard("{Control>}a{/Control}{Backspace}quick");
-    await app.open(lesson("glsl-rgb-mix"));
-    expect(drafts()[SOLID.id]).toBe("quick");
-  });
-
   it("keeps no draft for code equal to the starter", async () => {
     await app.open(SOLID);
     await user.click($editor());
     await user.keyboard("x{Backspace}");
     await settle();
-    expect(localStorage.getItem(DRAFTS_KEY)).toBeNull();
+    expect(drafts()).toEqual({});
   });
 });
 
@@ -636,6 +627,17 @@ describe("opening a Three.js lesson", () => {
     expect(check.getAttribute("aria-busy")).toBe("false");
     expect($banner().classList.contains("banner--fail")).toBe(true);
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not show the previous lesson's runtime error under the next lesson", async () => {
+    await app.open(MESH);
+    let finish!: (snap: SceneSnapshot) => void;
+    sandbox.run.mockImplementationOnce(() => new Promise<SceneSnapshot>((r) => (finish = r)));
+    await settle(); // the live preview is still running the code
+    await app.open(SOLID);
+    finish({ ...fakeSceneSnapshot(""), error: "ReferenceError: boom is not defined" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect($errorBar().textContent).toBe("");
   });
 
   it("discards a result that arrives after another lesson was opened", async () => {

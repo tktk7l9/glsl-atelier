@@ -5,6 +5,7 @@
 // tokenizer (GLSL or JS).
 
 import { tokenizeGlsl, tokenizeJs, type Token, type TokenType } from "../engine/editor/tokenize.js";
+import { indentEdit, type Edit } from "../engine/editor/indent.js";
 import { el } from "./dom.js";
 
 const CLASS: Record<TokenType, string> = {
@@ -104,25 +105,22 @@ export function createEditor(label: string): Editor {
     }
     if (e.key === "Tab") {
       e.preventDefault();
-      const start = textarea.selectionStart;
-      const end = textarea.selectionEnd;
-      const v = textarea.value;
-      const lineStart = v.lastIndexOf("\n", start - 1) + 1;
-      if (e.shiftKey) {
-        const lead = v.slice(lineStart).match(/^ {1,2}/);
-        if (lead) {
-          const n = lead[0].length;
-          textarea.value = v.slice(0, lineStart) + v.slice(lineStart + n);
-          textarea.selectionStart = textarea.selectionEnd = Math.max(lineStart, start - n);
-        }
-      } else {
-        textarea.value = v.slice(0, start) + "  " + v.slice(end);
-        textarea.selectionStart = textarea.selectionEnd = start + 2;
-      }
-      render();
-      listener?.(textarea.value);
+      const edit = indentEdit(textarea.value, textarea.selectionStart, textarea.selectionEnd, e.shiftKey);
+      if (edit) apply(edit);
     }
   });
+
+  /** Edit the text the way typing does. Assigning `value` would empty the browser's undo history. */
+  function apply(edit: Edit): void {
+    textarea.setSelectionRange(edit.from, edit.to);
+    // execCommand is deprecated, but it is the only edit the undo history records.
+    // It fires `input` itself; without it (or if refused), fall back to a plain replacement.
+    if (!document.execCommand?.("insertText", false, edit.text)) {
+      textarea.setRangeText(edit.text, edit.from, edit.to, "end");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+  }
 
   return {
     root,

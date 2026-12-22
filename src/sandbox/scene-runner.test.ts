@@ -181,6 +181,15 @@ describe("createSceneRunner: resizing the preview", () => {
     expect(draws[1].aspect).toBeCloseTo(16 / 9, 6);
   });
 
+  it("draws the last run again on request, and nothing before the first run", () => {
+    const { runner, draws } = fakeRenderer(300, 300);
+    runner.redraw();
+    expect(draws).toHaveLength(0);
+    runner.run(CUBE);
+    runner.redraw();
+    expect(draws.map((d) => d.meshes)).toEqual([1, 1]);
+  });
+
   it("caps the pixel ratio at 2", () => {
     const { runner, renderer } = fakeRenderer();
     runner.resize(100, 50, 3);

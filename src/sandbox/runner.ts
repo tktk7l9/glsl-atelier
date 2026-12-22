@@ -37,6 +37,10 @@ window.addEventListener("resize", fit);
 // ResizeObserver reports the size after layout, and every run fits first.
 if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(document.documentElement);
 
+// The browser may take the GPU away (a phone returning from another app). Three.js
+// rebuilds itself when it comes back, but the preview is one frame, so draw it again.
+canvas.addEventListener("webglcontextrestored", () => runner.redraw());
+
 interface RunMessage {
   type: "run";
   id: number;

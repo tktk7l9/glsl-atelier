@@ -55,6 +55,18 @@ function enableDerivatives(gl: WebGLRenderingContext | null): void {
   gl?.getExtension("OES_standard_derivatives");
 }
 
+/** Everything a context needs before its first shader, also after it was lost and
+ *  restored: the extension and the triangle's buffer. */
+function prepare(gl: WebGLRenderingContext | null): WebGLBuffer | null {
+  enableDerivatives(gl);
+  const buffer = gl?.createBuffer() ?? null;
+  if (gl && buffer) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, TRI, gl.STATIC_DRAW);
+  }
+  return buffer;
+}
+
 function bindTriangle(gl: WebGLRenderingContext, program: WebGLProgram, buffer: WebGLBuffer): void {
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   const loc = gl.getAttribLocation(program, "a_pos");
@@ -84,18 +96,20 @@ export interface ShaderGrader {
 }
 
 export function createShaderGrader(size = 128, grid = 24): ShaderGrader {
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true, antialias: false });
-  enableDerivatives(gl);
-  const buffer = gl?.createBuffer() ?? null;
-  if (gl && buffer) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, TRI, gl.STATIC_DRAW);
+  function createTarget() {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true, antialias: false });
+    return { gl, buffer: prepare(gl) };
   }
+  let target = createTarget();
 
   function grade(source: string, time = 1.0): ShaderSnapshot {
+    // The browser took the GPU away (a phone back from another app). A lost context
+    // fails every compile, so correct answers would be marked wrong: start a new one.
+    if (target.gl?.isContextLost()) target = createTarget();
+    const { gl, buffer } = target;
     const base = { kind: "shader" as const, resolution: { w: size, h: size }, time, source };
     if (!gl || !buffer) {
       return { ...base, compiled: false, log: "WebGL を初期化できません", samples: [] };
@@ -118,7 +132,7 @@ export function createShaderGrader(size = 128, grid = 24): ShaderGrader {
   return {
     grade,
     dispose() {
-      const ext = gl?.getExtension("WEBGL_lose_context");
+      const ext = target.gl?.getExtension("WEBGL_lose_context");
       ext?.loseContext();
     },
   };
@@ -137,14 +151,15 @@ export function createShaderPreview(
   reducedMotion: boolean,
 ): ShaderPreview {
   const gl = canvas.getContext("webgl", { antialias: true });
-  enableDerivatives(gl);
-  const buffer = gl?.createBuffer() ?? null;
-  if (gl && buffer) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, TRI, gl.STATIC_DRAW);
-  }
+  let buffer = prepare(gl);
   let program: WebGLProgram | null = null;
+  /** The shader on screen, kept to rebuild it after the context was lost. */
+  let shown: string | null = null;
   let raf = 0;
+  /** Not on screen: a Three.js lesson or the catalogue is open. */
+  let hidden = false;
+  const listeners = new AbortController();
+  const { signal } = listeners;
   const start = performance.now();
   const mouse: [number, number] = [0, 0];
 
@@ -174,7 +189,7 @@ export function createShaderPreview(
   }
 
   function frame(): void {
-    if (!gl || !buffer || !program) return;
+    if (!gl || !buffer || !program || hidden) return;
     fit();
     draw();
     if (!reducedMotion) raf = requestAnimationFrame(frame);
@@ -186,25 +201,63 @@ export function createShaderPreview(
     if (fit()) draw();
   }
 
-  canvas.addEventListener("pointermove", (e) => {
-    const r = canvas.getBoundingClientRect();
-    mouse[0] = ((e.clientX - r.left) / r.width) * canvas.width;
-    mouse[1] = (1 - (e.clientY - r.top) / r.height) * canvas.height;
-  });
+  /** Stop the animation while the canvas is not shown, and take it up again after. */
+  function onBoxChange(): void {
+    const wasHidden = hidden;
+    hidden = canvas.clientWidth === 0 || canvas.clientHeight === 0;
+    if (hidden) cancelAnimationFrame(raf);
+    else if (wasHidden) frame();
+    else resize();
+  }
+
+  canvas.addEventListener(
+    "pointermove",
+    (e) => {
+      const r = canvas.getBoundingClientRect();
+      mouse[0] = ((e.clientX - r.left) / r.width) * canvas.width;
+      mouse[1] = (1 - (e.clientY - r.top) / r.height) * canvas.height;
+    },
+    { signal },
+  );
+
+  // The browser may take the GPU away (a phone returning from another app). Without
+  // preventDefault it never gives it back, and everything made on it is gone.
+  canvas.addEventListener(
+    "webglcontextlost",
+    (e) => {
+      e.preventDefault();
+      cancelAnimationFrame(raf);
+      program = null;
+    },
+    { signal },
+  );
+  canvas.addEventListener(
+    "webglcontextrestored",
+    () => {
+      buffer = prepare(gl);
+      if (shown !== null) setSource(shown);
+    },
+    { signal },
+  );
 
   // The canvas's box changes with the window, a device rotation, the preview
   // switching between 1:1 and 16:9, or being shown again after a Three.js
   // lesson. A ResizeObserver sees all of these; the window event also catches
   // a changed devicePixelRatio (browser zoom) and stands in where there is no
   // ResizeObserver.
-  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : null;
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(onBoxChange) : null;
   observer?.observe(canvas);
-  window.addEventListener("resize", resize);
+  window.addEventListener("resize", resize, { signal });
 
   function setSource(source: string): string {
     if (!gl || !buffer) return "WebGL を初期化できません";
+    if (gl.isContextLost()) {
+      shown = source; // drawn once the context is back
+      return "";
+    }
     const next = makeProgram(gl, source);
     if (!next.program) return next.log;
+    shown = source;
     if (program) gl.deleteProgram(program);
     program = next.program;
     cancelAnimationFrame(raf);
@@ -218,7 +271,7 @@ export function createShaderPreview(
     dispose() {
       cancelAnimationFrame(raf);
       observer?.disconnect();
-      window.removeEventListener("resize", resize);
+      listeners.abort();
       if (gl && program) gl.deleteProgram(program);
     },
   };

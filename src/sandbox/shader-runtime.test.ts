@@ -12,7 +12,7 @@ import { createShaderGrader, createShaderPreview, type ShaderPreview } from "./s
 const SHADER = "void main() { gl_FragColor = vec4(1.0); }";
 
 /** A WebGL context that succeeds at everything; constants are numbers. */
-function fakeGl(): { gl: WebGLRenderingContext; draws: () => number; extensions: string[] } {
+function fakeGl(state = { lost: false }): { gl: WebGLRenderingContext; draws: () => number; extensions: string[] } {
   let draws = 0;
   const extensions: string[] = [];
   const gl = new Proxy({} as Record<string, unknown>, {
@@ -20,6 +20,7 @@ function fakeGl(): { gl: WebGLRenderingContext; draws: () => number; extensions:
       if (typeof prop !== "string") return undefined;
       if (/^[A-Z_0-9]+$/.test(prop)) return 1;
       return (...args: unknown[]) => {
+        if (prop === "isContextLost") return state.lost;
         if (prop === "drawArrays") draws++;
         if (prop === "getExtension") {
           extensions.push(String(args[0]));
@@ -36,16 +37,17 @@ function fakeGl(): { gl: WebGLRenderingContext; draws: () => number; extensions:
 
 const previews: ShaderPreview[] = [];
 
-function setup(width: number, height: number) {
+function setup(width: number, height: number, reducedMotion = true) {
   const canvas = document.createElement("canvas");
-  const { gl, draws, extensions } = fakeGl();
+  const context = { lost: false };
+  const { gl, draws, extensions } = fakeGl(context);
   canvas.getContext = (() => gl) as unknown as HTMLCanvasElement["getContext"];
   const box = { width, height };
   Object.defineProperty(canvas, "clientWidth", { get: () => box.width });
   Object.defineProperty(canvas, "clientHeight", { get: () => box.height });
-  const preview = createShaderPreview(canvas, true);
+  const preview = createShaderPreview(canvas, reducedMotion);
   previews.push(preview);
-  return { canvas, box, draws, extensions, preview };
+  return { canvas, box, context, draws, extensions, preview };
 }
 
 afterEach(() => {
@@ -129,18 +131,58 @@ describe("createShaderPreview: resizing", () => {
     expect(observed.map((o) => o.target)).toEqual([canvas]);
     preview.setSource(SHADER);
 
-    // The preview is shown again after a Three.js lesson hid it.
+    // The preview is shown again after a Three.js lesson hid it (nothing is drawn meanwhile).
     box.width = 0;
     box.height = 0;
     observed[0].callback();
+    expect(draws()).toBe(1);
     box.width = 320;
     box.height = 180;
     observed[0].callback();
     expect([canvas.width, canvas.height]).toEqual([320, 180]);
+    expect(draws()).toBe(2);
+
+    // A plain size change redraws too.
+    box.width = 400;
+    observed[0].callback();
     expect(draws()).toBe(3);
 
     preview.dispose();
     expect(observed[0].connected).toBe(false);
+  });
+
+  it("stops the animation while the canvas is hidden", async () => {
+    let boxChanged = (): void => undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          boxChanged = callback;
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+    const frames = async (): Promise<void> => {
+      for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
+    };
+    const { box, draws, preview } = setup(300, 300, false);
+    preview.setSource(SHADER);
+    await frames();
+    const playing = draws();
+    expect(playing).toBeGreaterThan(1);
+
+    box.width = 0;
+    boxChanged();
+    await frames();
+    expect(draws()).toBe(playing);
+    preview.setSource(SHADER); // compiled while hidden, drawn once shown
+    expect(draws()).toBe(playing);
+
+    box.width = 300;
+    boxChanged();
+    await frames();
+    expect(draws()).toBeGreaterThan(playing);
   });
 
   it("stops listening once disposed", () => {
@@ -150,5 +192,48 @@ describe("createShaderPreview: resizing", () => {
     box.width = 500;
     window.dispatchEvent(new Event("resize"));
     expect(draws()).toBe(1);
+  });
+});
+
+describe("a WebGL context the browser took away", () => {
+  it("the preview comes back with the shader typed last, without reporting an error meanwhile", () => {
+    const { canvas, context, draws, extensions, preview } = setup(300, 300);
+    preview.setSource(SHADER);
+    expect(draws()).toBe(1);
+
+    context.lost = true;
+    const lost = new Event("webglcontextlost", { cancelable: true });
+    canvas.dispatchEvent(lost);
+    // Without preventDefault the browser never restores the context.
+    expect(lost.defaultPrevented).toBe(true);
+    expect(preview.setSource(`${SHADER} // edited`)).toBe("");
+    expect(draws()).toBe(1);
+
+    context.lost = false;
+    extensions.length = 0;
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(extensions).toEqual(["OES_standard_derivatives"]);
+    expect(draws()).toBe(2);
+  });
+
+  it("has nothing to draw when no shader was shown before", () => {
+    const { canvas, draws } = setup(300, 300);
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(draws()).toBe(0);
+  });
+
+  it("the grader starts a new context instead of failing every answer", () => {
+    const first = { lost: false };
+    const spy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValueOnce(fakeGl(first).gl as unknown as RenderingContext)
+      .mockReturnValue(fakeGl().gl as unknown as RenderingContext);
+    const grader = createShaderGrader();
+    expect(grader.grade(SHADER).compiled).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    first.lost = true;
+    expect(grader.grade(SHADER).compiled).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    grader.dispose();
   });
 });

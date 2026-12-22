@@ -50,7 +50,8 @@ const MAX_PIXEL_RATIO = 2;
 
 interface Built {
   readonly scene: THREE.Scene;
-  readonly camera: THREE.PerspectiveCamera;
+  /** The camera the frame is drawn with: the learner's own, if the code returned one. */
+  readonly camera: THREE.Camera;
   readonly error: string | null;
 }
 
@@ -90,19 +91,23 @@ export function createSceneRunner(renderer: SceneRenderer): SceneRunner {
   }
   resetRenderer();
 
-  /** Build the learner's scene with a fresh camera that fits the canvas. */
+  /** Build the learner's scene with a fresh camera that fits the canvas. Code
+   *  that makes its own camera (an OrthographicCamera, say) hands it over by
+   *  returning it. */
   function build(code: string): Built {
     const { width, height } = renderer.domElement;
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, width / height || 1, 0.1, 100);
-    camera.position.set(0, 0, 5);
-    camera.lookAt(0, 0, 0);
+    const perspective = new THREE.PerspectiveCamera(60, width / height || 1, 0.1, 100);
+    perspective.position.set(0, 0, 5);
+    perspective.lookAt(0, 0, 0);
+    let camera: THREE.Camera = perspective;
     resetRenderer();
     let error: string | null = null;
     try {
       // eslint-disable-next-line no-new-func
       const fn = new Function("THREE", "scene", "camera", "renderer", code);
-      fn(THREE, scene, camera, renderer);
+      const returned: unknown = fn(THREE, scene, perspective, renderer);
+      if (returned instanceof THREE.Camera) camera = returned;
     } catch (e) {
       error = errorText(e);
     }

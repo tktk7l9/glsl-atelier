@@ -1,28 +1,7 @@
 // The glsl-fbm track's lessons, loaded on demand (see ../index.ts).
 
 import type { Track } from "../types.js";
-import { shHigh } from "./shared-glsl.js";
-
-/** The smooth noise of the noise track, as a function. Its hash is
- *  interleaved gradient noise rather than RANDOM_FN: fract(sin(…) * 43758.5453)
- *  depends on the GPU's float rounding, and these lessons judge exact
- *  brightness, so the picture has to be the same on every device. */
-const NOISE_FN =
-  "// sin を使わない乱数（どの GPU でも同じ値になる）\n" +
-  "float random(vec2 v) {\n" +
-  "  return fract(52.9829189 * fract(dot(v, vec2(0.06711056, 0.00583715))));\n" +
-  "}\n\n" +
-  "// 前のトラックのなめらかなノイズ（0〜1）\n" +
-  "float noise(vec2 p) {\n" +
-  "  vec2 i = floor(p);\n" +
-  "  vec2 f = fract(p);\n" +
-  "  vec2 u = smoothstep(0.0, 1.0, f);\n" +
-  "  float a = random(i);\n" +
-  "  float b = random(i + vec2(1.0, 0.0));\n" +
-  "  float c = random(i + vec2(0.0, 1.0));\n" +
-  "  float d = random(i + vec2(1.0, 1.0));\n" +
-  "  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n" +
-  "}\n\n";
+import { NOISE_FN, shHigh } from "./shared-glsl.js";
 
 const FBM_FN =
   "// 大きなうねりに、細かいノイズを小さく足していく\n" +

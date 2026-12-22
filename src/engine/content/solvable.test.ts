@@ -835,6 +835,73 @@ const bulbLit = (x: number, y: number, atten: (dist: number, toLight: V3) => num
     return rgb(BULB_WARM.map((c) => c * diff * atten(dist, toLight) * 2));
   });
 
+/** HASH_FN: Hoskins' hash12, rounded to 32-bit floats step by step, since its
+ *  products reach the thousands and the lessons read stars placed by it. */
+const f32 = Math.fround;
+function hash12(vx: number, vy: number): number {
+  const [x, y, z] = [vx, vy, vx].map((v) => f32(fract(f32(v * f32(0.1031)))));
+  const k = f32(33.33);
+  const d = f32(f32(f32(x * f32(y + k)) + f32(y * f32(z + k))) + f32(z * f32(x + k)));
+  const [qx, qy, qz] = [f32(x + d), f32(y + d), f32(z + d)];
+  return fract(f32(f32(qx + qy) * qz));
+}
+
+/** The starfield lessons: 8×8 cells, a star at `place(i)`, times `light(i)`. */
+const NIGHT_SKY: RGB = [0.02, 0.03, 0.1];
+const starlight = (light: number): RGB => rgb([0.9, 0.95, 1].map((c, k) => NIGHT_SKY[k] + c * light));
+type PerCell<T> = (ix: number, iy: number) => T;
+const scattered: PerCell<P2> = (ix, iy) => [0.25 + 0.5 * hash12(ix, iy), 0.25 + 0.5 * hash12(ix + 57, iy + 57)];
+function starAt(px: number, py: number, place: PerCell<P2>): number {
+  const [ix, iy] = [Math.floor(px), Math.floor(py)];
+  const [cx, cy] = place(ix, iy);
+  return 1 - smoothstep(0, 0.25, length(px - ix - cx, py - iy - cy));
+}
+const starry = (x: number, y: number, light: PerCell<number> = () => 1, place = scattered): RGB =>
+  starlight(starAt(x * 8, y * 8, place) * light(Math.floor(x * 8), Math.floor(y * 8)));
+/** The twinkle lesson at u_time = 1, `phase` added inside the sine. */
+const twinkling = (x: number, y: number, phase: PerCell<number>): RGB => starry(x, y, (ix, iy) => 0.6 + 0.4 * Math.sin(3 + phase(ix, iy)));
+/** The layers lesson at u_time = 1: layers 0…2 of stars(), `weight(k)` each, shifted up by `shift(k)`. */
+function starLayers(x: number, y: number, count: number, weight = (k: number) => 1 / (k + 1), shift = (k: number) => k * 19): RGB {
+  let light = 0;
+  for (let k = 0; k < count; k++) {
+    const [px, py] = [x * (4 + k * 3) + 0.5, y * (4 + k * 3) + shift(k)];
+    light += hash12(Math.floor(px) + 113, Math.floor(py) + 113) ** 2 * starAt(px, py, scattered) * weight(k);
+  }
+  return starlight(light);
+}
+
+/** The print lessons: ink on paper, by the picture's brightness. */
+const PAPER: RGB = [0.96, 0.94, 0.88];
+/** The halftone lesson: 20×20 dots of radius `radius(gray)`, gray read at the cell's centre. */
+function halftone(x: number, y: number, radius: (gray: number) => number): RGB {
+  const [px, py] = [x * 20, y * 20];
+  const gray = lumAt((Math.floor(px) + 0.5) / 20, (Math.floor(py) + 0.5) / 20);
+  return mixRgb(PAPER, [0.1, 0.12, 0.3], 1 - step(radius(gray), length(fract(px) - 0.5, fract(py) - 0.5)));
+}
+/** The hatching lesson: `cross(ink, gray)` adds the second set of lines. */
+const stripe = (v: number): number => step(0.7, fract(v * 16));
+const hatched = (x: number, y: number, cross: (ink: number, gray: number) => number): RGB => {
+  const gray = lumAt(x, y);
+  return mixRgb(PAPER, [0.15, 0.12, 0.1], cross(gray < 0.7 ? stripe(x + y) : 0, gray));
+};
+/** The film-grain lesson at u_time = 1: `grain(n)` added to the picture. */
+const grainy = (x: number, y: number, grain: (n: number) => number): RGB =>
+  rgb(picture(x, y).map((c) => c + grain(hash12(pixelOf(x) + 12, pixelOf(y) + 12))));
+
+/** The transition lessons at u_time = 1: the night picture where `mask` is 1. */
+const PROGRESS = 0.5 - 0.5 * Math.cos(2);
+function nightPicture(ux: number, uy: number): RGB {
+  let col = mixRgb([0.25, 0.15, 0.45], [0.03, 0.04, 0.18], uy);
+  col = mixRgb(col, [0.95, 0.95, 0.85], 1 - step(0.12, length(ux - 0.27, uy - 0.73)));
+  return mixRgb(col, [0.03, 0.14, 0.12], 1 - step(0.3 + 0.1 * Math.sin(ux * 6), uy));
+}
+const transition = (x: number, y: number, mask: (p: number) => number): RGB => mixRgb(picture(x, y), nightPicture(x, y), mask(PROGRESS));
+/** The dissolve lesson: a mask by the value `n`, with its ember edge. */
+const dissolved = (x: number, y: number, n: number): RGB => {
+  const m = step(n, PROGRESS);
+  return mixRgb(transition(x, y, () => m), [1, 0.5, 0.1], (1 - m) * (1 - step(PROGRESS + 0.08, n)));
+};
+
 const SHADER_MODELS: Record<string, { starter: Shade; solution: Shade }> = {
   "glsl-repeat-dots": {
     starter: (x, y) => grey(1 - step(0.3, length(x - 0.5, y - 0.5))),
@@ -1203,6 +1270,47 @@ const SHADER_MODELS: Record<string, { starter: Shade; solution: Shade }> = {
   "glsl-domain-warp": {
     starter: (x, y) => grey(fbm(x * 4, y * 4)),
     solution: (x, y) => warpedFbm(x, y, 2),
+  },
+  // 2026-12, first batch.
+  "glsl-star-scatter": {
+    starter: (x, y) => starry(x, y, undefined, () => [0.5, 0.5]),
+    solution: (x, y) => starry(x, y),
+  },
+  "glsl-star-magnitude": {
+    starter: (x, y) => starry(x, y),
+    solution: (x, y) => starry(x, y, (ix, iy) => hash12(ix + 113, iy + 113) ** 3),
+  },
+  "glsl-star-twinkle": {
+    starter: (x, y) => twinkling(x, y, () => 0),
+    solution: (x, y) => twinkling(x, y, (ix, iy) => hash12(ix + 31, iy + 31) * 6.2832),
+  },
+  "glsl-star-layers": {
+    starter: (x, y) => starLayers(x, y, 1),
+    solution: (x, y) => starLayers(x, y, 3),
+  },
+  "glsl-halftone": {
+    starter: (x, y) => halftone(x, y, () => 0.3),
+    solution: (x, y) => halftone(x, y, (gray) => 0.6 * Math.sqrt(1 - gray)),
+  },
+  "glsl-hatching": {
+    starter: (x, y) => hatched(x, y, (ink) => ink),
+    solution: (x, y) => hatched(x, y, (ink, gray) => (gray < 0.4 ? Math.max(ink, stripe(x - y)) : ink)),
+  },
+  "glsl-film-grain": {
+    starter: (x, y) => picture(x, y),
+    solution: (x, y) => grainy(x, y, (n) => (n - 0.5) * 0.4),
+  },
+  "glsl-wipe": {
+    starter: (x, y) => transition(x, y, (p) => p),
+    solution: (x, y) => transition(x, y, (p) => step(x, p)),
+  },
+  "glsl-iris": {
+    starter: (x, y) => transition(x, y, (p) => step(x, p)),
+    solution: (x, y) => transition(x, y, (p) => step(length(x - 0.5, y - 0.5), p * 0.75)),
+  },
+  "glsl-dissolve": {
+    starter: (x, y) => dissolved(x, y, x),
+    solution: (x, y) => dissolved(x, y, smoothNoise(x * 8, y * 8)),
   },
 };
 
@@ -1588,6 +1696,50 @@ const SHADER_NEAR_MISSES: Record<string, ReadonlyArray<readonly [string, Shade]>
     ["1.0 - dist * 0.5", (x, y) => bulbLit(x, y, (dist) => 1 - dist * 0.5)],
     ["dist itself", (x, y) => bulbLit(x, y, (dist) => dist)],
   ],
+  // 2026-12, first batch.
+  "glsl-star-scatter": [
+    ["the same number for x and y (stars on a diagonal)", (x, y) => starry(x, y, undefined, (ix, iy) => [0.25 + 0.5 * hash12(ix, iy), 0.25 + 0.5 * hash12(ix, iy)])],
+    ["the same shift in every cell", (x, y) => starry(x, y, undefined, () => [0.4, 0.6])],
+  ],
+  "glsl-star-magnitude": [
+    ["times b, not cubed", (x, y) => starry(x, y, (ix, iy) => hash12(ix + 113, iy + 113))],
+    ["one brightness for all, pow(0.5, 3.0)", (x, y) => starry(x, y, () => 0.125)],
+  ],
+  "glsl-star-twinkle": [
+    ["a phase of 0–1 only (without * 6.2832)", (x, y) => twinkling(x, y, (ix, iy) => hash12(ix + 31, iy + 31))],
+    ["the phase by the column only", (x, y) => twinkling(x, y, (ix) => ix)],
+  ],
+  "glsl-star-layers": [
+    ["two layers", (x, y) => starLayers(x, y, 2)],
+    ["every layer as bright (no division)", (x, y) => starLayers(x, y, 3, () => 1)],
+  ],
+  "glsl-halftone": [
+    ["0.6 * (1.0 - gray), without the square root", (x, y) => halftone(x, y, (gray) => 0.6 * (1 - gray))],
+    ["0.6 * sqrt(gray): bigger where it is brighter", (x, y) => halftone(x, y, (gray) => 0.6 * Math.sqrt(gray))],
+  ],
+  "glsl-hatching": [
+    ["the second set everywhere", (x, y) => hatched(x, y, (ink) => Math.max(ink, stripe(x - y)))],
+    ["the second set instead of the first", (x, y) => hatched(x, y, (ink, gray) => (gray < 0.4 ? stripe(x - y) : ink))],
+    ["solid ink in the dark", (x, y) => hatched(x, y, (ink, gray) => (gray < 0.4 ? 1 : ink))],
+  ],
+  "glsl-film-grain": [
+    ["n * 0.4: brighter as a whole", (x, y) => grainy(x, y, (n) => n * 0.4)],
+    ["half the grain", (x, y) => grainy(x, y, (n) => (n - 0.5) * 0.1)],
+  ],
+  "glsl-wipe": [
+    ["step(p, st.x): the wrong way round", (x, y) => transition(x, y, (p) => step(p, x))],
+    ["step(st.y, p): from below", (x, y) => transition(x, y, (p) => step(y, p))],
+    ["no transition, just the night", (x, y) => transition(x, y, () => 1)],
+  ],
+  "glsl-iris": [
+    ["step(p * 0.75, d): closing instead of opening", (x, y) => transition(x, y, (p) => step(p * 0.75, length(x - 0.5, y - 0.5)))],
+    ["step(d, p): too wide, so it is over too soon", (x, y) => transition(x, y, (p) => step(length(x - 0.5, y - 0.5), p))],
+  ],
+  "glsl-dissolve": [
+    ["noise(st): one slow slope", (x, y) => dissolved(x, y, smoothNoise(x, y))],
+    ["noise(st * 4.0): spots twice as large", (x, y) => dissolved(x, y, smoothNoise(x * 4, y * 4))],
+    ["random per pixel", (x, y) => dissolved(x, y, ignHash(x * 8, y * 8))],
+  ],
 };
 
 describe("shader near misses are rejected", () => {
@@ -1772,6 +1924,11 @@ const SHADER_VARIANTS: Record<string, ReadonlyArray<readonly [string, Shade]>> =
     ],
   ],
   "glsl-light-falloff": [["dot(toLight, toLight) for the square", (x, y) => bulbLit(x, y, (_d, toLight) => 1 / (1 + 2 * v3dot(toLight, toLight)))]],
+  // 2026-12, first batch.
+  "glsl-star-magnitude": [["b * b * b", (x, y) => starry(x, y, (ix, iy) => hash12(ix + 113, iy + 113) * hash12(ix + 113, iy + 113) * hash12(ix + 113, iy + 113))]],
+  "glsl-wipe": [["1.0 - step(p, st.x)", (x, y) => transition(x, y, (p) => 1 - step(p, x))], ["a soft edge, smoothstep over 0.04", (x, y) => transition(x, y, (p) => 1 - smoothstep(p - 0.02, p + 0.02, x))]],
+  "glsl-iris": [["a soft edge, smoothstep over 0.04", (x, y) => transition(x, y, (p) => 1 - smoothstep(p * 0.75 - 0.02, p * 0.75 + 0.02, length(x - 0.5, y - 0.5)))]],
+  "glsl-hatching": [["ink + the second set, clamped", (x, y) => hatched(x, y, (ink, gray) => Math.min(1, ink + (gray < 0.4 ? stripe(x - y) : 0)))]],
 };
 
 describe("shader variants are accepted", () => {
@@ -1815,11 +1972,18 @@ interface RendererState {
   setRenderTarget(target: unknown): void;
   render(scene: THREE.Object3D, camera: THREE.Camera): void;
   readonly domElement: { readonly width: number; readonly height: number };
+  /** What CubeCamera.update reads and puts back around its six passes. */
+  readonly coordinateSystem: THREE.CoordinateSystem;
+  readonly xr: { enabled: boolean };
+  getRenderTarget(): null;
+  getActiveCubeFace(): number;
+  getActiveMipmapLevel(): number;
 }
 
 interface SceneRun {
   readonly scene: THREE.Scene;
-  readonly camera: THREE.PerspectiveCamera;
+  /** The camera the runner draws with: the one the code returned, if any. */
+  readonly camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   readonly renderer: RendererState;
   readonly snapshot: SceneSnapshot;
 }
@@ -1854,7 +2018,7 @@ class FakeCanvas {
 /** Run learner JS the way the sandbox does, minus the WebGL renderer. */
 function execScene(code: string, aspect = 1): SceneRun {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(60, aspect, 0.1, 100);
+  let camera: SceneRun["camera"] = new THREE.PerspectiveCamera(60, aspect, 0.1, 100);
   camera.position.set(0, 0, 5);
   camera.lookAt(0, 0, 0);
   const renderer: RendererState = {
@@ -1867,14 +2031,20 @@ function execScene(code: string, aspect = 1): SceneRun {
     },
     setRenderTarget() {},
     render() {},
-    domElement: { width: 400, height: 400 },
+    domElement: { width: Math.round(400 * aspect), height: 400 },
+    coordinateSystem: THREE.WebGLCoordinateSystem,
+    xr: { enabled: false },
+    getRenderTarget: () => null,
+    getActiveCubeFace: () => 0,
+    getActiveMipmapLevel: () => 0,
   };
   let error: string | null = null;
   // Lesson code may draw on a canvas (CanvasTexture); Node has no DOM.
   const global = globalThis as { document?: unknown };
   global.document = { createElement: (tag: string) => (tag === "canvas" ? new FakeCanvas() : null) };
   try {
-    new Function("THREE", "scene", "camera", "renderer", code)(THREE, scene, camera, renderer);
+    const returned: unknown = new Function("THREE", "scene", "camera", "renderer", code)(THREE, scene, camera, renderer);
+    if (returned instanceof THREE.OrthographicCamera || returned instanceof THREE.PerspectiveCamera) camera = returned;
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   } finally {
@@ -1917,6 +2087,8 @@ const sampleable = (map: THREE.Texture): boolean =>
 function flatShadable(m: THREE.Material, directLit: boolean): boolean {
   // The model paints surfaces by distance with plain alpha blending.
   if (m.blending !== THREE.NormalBlending || !m.depthTest) return false;
+  // Reflections and refraction need the picture they show.
+  if ((m as THREE.MeshBasicMaterial).envMap || (m instanceof THREE.MeshPhysicalMaterial && m.transmission > 0)) return false;
   if (m instanceof THREE.MeshBasicMaterial) return !m.wireframe && (m.map === null || sampleable(m.map));
   if (m instanceof THREE.MeshNormalMaterial) return !m.wireframe && !m.flatShading && !m.normalMap && !m.bumpMap;
   if (m instanceof THREE.MeshStandardMaterial) return !directLit && !m.map && !m.emissiveMap && !m.wireframe;
@@ -2226,6 +2398,10 @@ describe("GPU-judged lessons refuse answers that skip the lesson's API", () => {
     ["three-glsl3", "leaving the version unset", (s) => s.replace("glslVersion: THREE.GLSL3, ", ""), false],
     ["three-lod", "no LOD, only meshes", (s) => s.replace(/const lod[\s\S]*scene\.add\(lod\);/, "scene.add(detailed);"), false],
     ["three-clearcoat", "keeping MeshStandardMaterial", (s) => s.replace("MeshPhysicalMaterial", "MeshStandardMaterial"), false],
+    ["three-glass-transmission", "transparent and opacity instead", (s) => s.replace("transmission: 1, ior: 1.5, thickness: 12", "transparent: true, opacity: 0.2"), false],
+    ["three-glass-transmission", "set after the material is made", (s) => s.replace("transmission: 1, ", "") + "ball.material.transmission = 1;\n", true],
+    ["three-glass-attenuation", "colour only", (s) => s.replace(/  attenuationColor[^\n]*\n  attenuationDistance[^\n]*\n/, "  color: 'salmon',\n"), false],
+    ["three-cube-camera", "never taking the picture", (s) => s.replace("cubeCamera.update(renderer, scene);", ""), false],
     ["three-rt-depth", "leaving out the view-space step", (s) => s.replace("perspectiveDepthToViewZ(d, uNear, uFar)", "d"), false],
   ];
   for (const [id, label, edit, passes] of cases) {
@@ -2297,6 +2473,9 @@ const FLAT_LESSONS = [
   "three-camera-angle",
   "three-camera-fov",
   "three-raycast",
+  "three-ortho-camera",
+  "three-ortho-isometric",
+  "three-ortho-zoom",
   "three-box-size",
   "three-box-center",
   "three-fit-camera",
@@ -2308,6 +2487,10 @@ const FLAT_LESSONS = [
   "three-time-scale",
   "three-loop-once",
   "three-crossfade",
+  "three-delta-time",
+  "three-gravity",
+  "three-bounce",
+  "three-damp",
   "three-points",
   "three-data-texture",
   "three-texture-repeat",
@@ -2780,6 +2963,40 @@ const SCENE_NEAR_MISSES: Record<string, ReadonlyArray<readonly [string, (solutio
     ["translated the wrong way", (s) => s.replace(CENTRE_CALL, "geo.translate(1.2, 1, 0);")],
     ["the geometry turned, not centred", (s) => s.replace(CENTRE_CALL, "geo.rotateZ(Math.PI / 2);  // instead of center()").replace(TURN_UP, "// already turned")],
   ],
+  // 2026-12, first batch.
+  "three-ortho-camera": [
+    ["never handing the camera over", (s) => s.replace("return ortho;", "")],
+    ["a view half as high (size 1.5)", (s) => s.replace("const size = 3;", "const size = 1.5;")],
+    ["top and bottom swapped with left and right", (s) => s.replace("-size * aspect, size * aspect, size, -size", "size, -size, -size * aspect, size * aspect")],
+  ],
+  "three-ortho-isometric": [
+    ["not turned to the origin", (s) => s.replace("ortho.lookAt(0, 0, 0);", "")],
+    ["from the left instead of the right", (s) => s.replace("set(10, 10, 10)", "set(-10, 10, 10)")],
+    ["from below", (s) => s.replace("set(10, 10, 10)", "set(10, -10, 10)")],
+  ],
+  "three-ortho-zoom": [
+    ["the projection never updated", (s) => s.replace("ortho.updateProjectionMatrix();", "")],
+    ["zoom = 0.5 (smaller)", (s) => s.replace("zoom = 2;", "zoom = 0.5;")],
+    ["zoom = 3", (s) => s.replace("zoom = 2;", "zoom = 3;")],
+  ],
+  "three-delta-time": [
+    ["the step of a 20 fps screen on both", (s) => s.replace("4 * delta;", "4 / 20;")],
+    ["divided by delta", (s) => s.replace("4 * delta;", "0.001 / delta;")],
+  ],
+  "three-gravity": [
+    ["gravity taken from the position", (s) => s.replace("velocity.y -= 9.8 * delta;", "position.y -= 9.8 * delta;")],
+    ["without delta", (s) => s.replace("velocity.y -= 9.8 * delta;", "velocity.y -= 9.8;")],
+    ["gravity pointing up", (s) => s.replace("velocity.y -= 9.8 * delta;", "velocity.y += 9.8 * delta;")],
+  ],
+  "three-bounce": [
+    ["bouncing for ever (* -1)", (s) => s.replace("*= -0.8", "*= -1")],
+    ["stopping on the floor (* 0)", (s) => s.replace("*= -0.8", "*= 0")],
+    ["the centre, not the lower edge", (s) => s.replaceAll("-2 + radius", "-2")],
+  ],
+  "three-damp": [
+    ["lerp by 0.1 * delta", (s) => s.replace("damp(ball.position.x, 2, 6, delta)", "lerp(ball.position.x, 2, 0.1 * delta)")],
+    ["a fixed delta of 1 / 60", (s) => s.replace("6, delta)", "6, 1 / 60)")],
+  ],
 };
 
 /** Other correct ways to write the fifth- and sixth-batch unlit scene lessons;
@@ -3057,6 +3274,19 @@ const SCENE_VARIANTS: Record<string, ReadonlyArray<readonly [string, (solution: 
       (s) => s.replace(CENTRE_CALL, "geo.computeBoundingBox();\nconst c = new THREE.Vector3();\ngeo.boundingBox.getCenter(c);\ngeo.translate(-c.x, -c.y, -c.z);"),
     ],
     ["center() after making the mesh", (s) => s.replace(CENTRE_CALL, "").replace("scene.add(arrow);", "scene.add(arrow);\ngeo.center();")],
+  ],
+  // 2026-12, first batch.
+  "three-ortho-camera": [["from another distance", (s) => s.replace("ortho.position.z = 5;", "ortho.position.z = 20;")]],
+  "three-ortho-isometric": [["from (8, 8, 8)", (s) => s.replace("set(10, 10, 10)", "setScalar(8)")]],
+  "three-ortho-zoom": [["zoom *= 2", (s) => s.replace("ortho.zoom = 2;", "ortho.zoom *= 2;")]],
+  "three-delta-time": [["translateX", (s) => s.replace("ball.position.x += 4 * delta;", "ball.translateX(4 * delta);")]],
+  "three-gravity": [
+    ["position first, then velocity", (s) => s.replace(/(  velocity\.y[^\n]*\n)(  position\.add[^\n]*\n)/, "$2$1")],
+    ["gravity as a vector", (s) => s.replace("velocity.y -= 9.8 * delta;", "velocity.addScaledVector(new THREE.Vector3(0, -9.8, 0), delta);")],
+  ],
+  "three-bounce": [["velocity.y = -velocity.y * 0.8", (s) => s.replace("velocity.y *= -0.8;", "velocity.y = -velocity.y * 0.8;")]],
+  "three-damp": [
+    ["lerp by 1 - exp(-6 * delta)", (s) => s.replace("damp(ball.position.x, 2, 6, delta)", "lerp(ball.position.x, 2, 1 - Math.exp(-6 * delta))")],
   ],
 };
 

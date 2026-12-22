@@ -26,6 +26,38 @@ export const RANDOM_FN =
   "  return fract(sin(dot(v, vec2(12.9898, 78.233))) * 43758.5453);\n" +
   "}\n\n";
 
+/** The smooth noise of the noise track, as a function. Its hash is
+ *  interleaved gradient noise rather than RANDOM_FN: fract(sin(…) * 43758.5453)
+ *  depends on the GPU's float rounding, and the lessons that use it judge exact
+ *  brightness, so the picture has to be the same on every device. */
+export const NOISE_FN =
+  "// sin を使わない乱数（どの GPU でも同じ値になる）\n" +
+  "float random(vec2 v) {\n" +
+  "  return fract(52.9829189 * fract(dot(v, vec2(0.06711056, 0.00583715))));\n" +
+  "}\n\n" +
+  "// 「乱数とノイズ」のなめらかなノイズ（0〜1）\n" +
+  "float noise(vec2 p) {\n" +
+  "  vec2 i = floor(p);\n" +
+  "  vec2 f = fract(p);\n" +
+  "  vec2 u = smoothstep(0.0, 1.0, f);\n" +
+  "  float a = random(i);\n" +
+  "  float b = random(i + vec2(1.0, 0.0));\n" +
+  "  float c = random(i + vec2(0.0, 1.0));\n" +
+  "  float d = random(i + vec2(1.0, 1.0));\n" +
+  "  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n" +
+  "}\n\n";
+
+/** A well-mixed hash without sin (Dave Hoskins' hash12). NOISE_FN's hash is
+ *  a slanted lattice when read cell by cell, which shows as rows of stars; this
+ *  one does not, and its products stay small enough for 32-bit floats. */
+export const HASH_FN =
+  "// sin を使わない、よくかき混ぜた乱数（0〜1）\n" +
+  "float random(vec2 v) {\n" +
+  "  vec3 q = fract(v.xyx * 0.1031);\n" +
+  "  q += dot(q, q.yzx + 33.33);\n" +
+  "  return fract((q.x + q.y) * q.z);\n" +
+  "}\n\n";
+
 export const WHITE: [number, number, number] = [1, 1, 1];
 
 export const BLACK: [number, number, number] = [0, 0, 0];

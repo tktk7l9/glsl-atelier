@@ -99,6 +99,25 @@ describe("createSceneRunner: a run", () => {
     expect(snap.samples?.[0].rgba).toEqual([1, 128 / 255, 0, 1]);
   });
 
+  it("draws with the camera the code returns, also after a resize, and ignores anything else it returns", () => {
+    const code =
+      `${CUBE}const { width, height } = renderer.domElement;\n` +
+      "const own = new THREE.OrthographicCamera((-3 * width) / height, (3 * width) / height, 3, -3, 0.1, 100);\n" +
+      "own.position.set(0, 2, 7);\n" +
+      "return own;\n";
+    const { runner, draws } = fakeRenderer();
+    runner.resize(300, 300, 1);
+    const snap = runner.run(code);
+    expect(snap.error).toBeNull();
+    expect(snap.camera).toEqual({ type: "OrthographicCamera", position: [0, 2, 7] });
+    expect(draws[0].projection[0]).toBeCloseTo(1 / 3, 6);
+    runner.resize(320, 160, 1);
+    expect(draws[1].projection[0]).toBeCloseTo(1 / 6, 6);
+    expect(draws[1].projection[5]).toBeCloseTo(1 / 3, 6);
+
+    expect(runner.run(`${CUBE}return cube;\n`).camera?.type).toBe("PerspectiveCamera");
+  });
+
   it("reports a thrown error, keeps what was built, and disposes the scene after drawing", () => {
     const { runner, draws, disposed } = fakeRenderer();
     const snap = runner.run(`${CUBE}boom();\n`);
